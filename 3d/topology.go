@@ -22,10 +22,26 @@ func (s *server) handleTopology(node *maelstrom.Node) maelstrom.HandlerFunc {
 			return err
 		}
 
-		s.state.setPeers(req.Topology[node.ID()])
+		// Use a star rooted at n0 to keep the propagation diameter low enough for 3d.
+		s.state.setPeers(starPeers(node))
 
 		return node.Reply(msg, response{
 			Type: "topology_ok",
 		})
 	}
+}
+
+func starPeers(node *maelstrom.Node) []string {
+	if node.ID() != "n0" {
+		return []string{"n0"}
+	}
+
+	peers := make([]string, 0, len(node.NodeIDs())-1)
+	for _, id := range node.NodeIDs() {
+		if id == node.ID() {
+			continue
+		}
+		peers = append(peers, id)
+	}
+	return peers
 }

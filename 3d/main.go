@@ -15,11 +15,11 @@ func main() {
 }
 
 func run() error {
-	node := maelstrom.NewNode()
 	srv := server{
 		state: newState(),
 	}
 
+	node := maelstrom.NewNode()
 	node.Handle("echo", srv.handleEcho(node))
 	node.Handle("generate", srv.handleGenerate(node))
 	node.Handle("broadcast", srv.handleBroadcast(node))

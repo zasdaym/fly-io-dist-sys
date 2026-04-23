@@ -18,6 +18,11 @@ type gossipResponse struct {
 	Type string `json:"type"`
 }
 
+const (
+	gossipRetryInterval = 150 * time.Millisecond
+	gossipRPCTimeout    = 250 * time.Millisecond
+)
+
 func (s *server) handleGossip(node *maelstrom.Node) maelstrom.HandlerFunc {
 	return func(msg maelstrom.Message) error {
 		var req gossipRequest
@@ -25,10 +30,15 @@ func (s *server) handleGossip(node *maelstrom.Node) maelstrom.HandlerFunc {
 			return err
 		}
 
+		var hasNewMessages bool
 		for _, message := range req.Messages {
-			if s.state.addMessage(message) {
-				s.state.enqueueForOthers(message, msg.Src)
+			if s.propagateMessage(message, msg.Src) {
+				hasNewMessages = true
 			}
+		}
+
+		if hasNewMessages {
+			go s.flushPendingAll(node)
 		}
 
 		return node.Reply(msg, gossipResponse{Type: "gossip_ok"})
@@ -36,28 +46,43 @@ func (s *server) handleGossip(node *maelstrom.Node) maelstrom.HandlerFunc {
 }
 
 func (s *server) gossipLoop(node *maelstrom.Node) {
-	ticker := time.NewTicker(100 * time.Millisecond)
+	ticker := time.NewTicker(gossipRetryInterval)
 	defer ticker.Stop()
 
 	for range ticker.C {
-		for _, peer := range s.state.snapshotPeers() {
-			pending := s.state.pendingFor(peer)
-			if len(pending) == 0 {
-				continue
-			}
+		// Immediate flush handles the fast path; the ticker retries anything left pending.
+		s.flushPendingAll(node)
+	}
+}
 
-			go func(peer string, messages []int) {
-				_, err := node.SyncRPC(context.Background(), peer, gossipRequest{
-					Type:     "gossip",
-					Messages: messages,
-				})
-				if err != nil {
-					slog.Warn("gossip send", "peer", peer, "err", err)
-					return
-				}
+func (s *server) flushPendingAll(node *maelstrom.Node) {
+	for _, peerID := range s.state.peerIDs() {
+		messages := s.state.claimFlush(peerID)
+		if len(messages) == 0 {
+			continue
+		}
+		go s.flushPeer(node, peerID, messages)
+	}
+}
 
-				s.state.ackPending(peer, messages)
-			}(peer, pending)
+func (s *server) flushPeer(node *maelstrom.Node, peerID string, messages []int) {
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), gossipRPCTimeout)
+		_, err := node.SyncRPC(ctx, peerID, gossipRequest{
+			Type:     "gossip",
+			Messages: messages,
+		})
+		cancel()
+		if err != nil {
+			s.state.abortFlush(peerID)
+			slog.Warn("gossip send", "peer", peerID, "err", err)
+			return
+		}
+
+		s.state.completeFlush(peerID, messages)
+		messages = s.state.claimFlush(peerID)
+		if len(messages) == 0 {
+			return
 		}
 	}
 }

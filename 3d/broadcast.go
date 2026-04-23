@@ -22,8 +22,8 @@ func (s *server) handleBroadcast(node *maelstrom.Node) maelstrom.HandlerFunc {
 			return err
 		}
 
-		if s.state.addMessage(req.Message) {
-			s.state.enqueueForAll(req.Message)
+		if s.propagateMessage(req.Message, "") {
+			go s.flushPendingAll(node)
 		}
 
 		return node.Reply(msg, response{Type: "broadcast_ok"})
